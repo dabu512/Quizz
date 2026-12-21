@@ -7,7 +7,7 @@ node_modules/
 
 # Documentation and slides (requested to be ignored)
 File_docs/
-Slide/
+/Slide/
 
 # Log files
 npm-debug.log*
