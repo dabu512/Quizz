@@ -773,7 +773,20 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    // Môn có bộ câu hỏi theo chương thì chia danh sách thành từng nhóm có tiêu đề
+    const quizGroup = quiz => !quiz.builtin ? 'Quiz tự tạo' : quiz.chapter_quiz ? 'Ôn theo chương' : 'Theo đề';
+    const isGrouped = quizzes.some(quiz => quiz.chapter_quiz);
+    let lastGroup = null;
+
     quizzes.forEach(quiz => {
+      if (isGrouped && quizGroup(quiz) !== lastGroup) {
+        lastGroup = quizGroup(quiz);
+        const heading = document.createElement('h3');
+        heading.className = 'quiz-group-title';
+        heading.textContent = lastGroup;
+        subjectQuizzesGrid.appendChild(heading);
+      }
+
       const card = document.createElement('div');
       card.className = 'quiz-select-card';
       card.innerHTML = `
@@ -1363,6 +1376,7 @@ D. Router`;
       <div class="card-top-info">
         <div class="question-meta">
           <div class="quiz-file-badge">Câu ${qIdx + 1} / ${currentQuizData.questions.length}</div>
+          ${q.source ? `<span class="original-number">${q.source}</span>` : ''}
           ${showOriginalNumber ? `<span class="original-number">Câu ${q.question_number} trong đề gốc</span>` : ''}
           ${q.multi ? '<span class="multi-badge">Chọn nhiều đáp án</span>' : ''}
         </div>
