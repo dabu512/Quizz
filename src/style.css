@@ -2098,3 +2098,66 @@ html.sv-open { overflow: hidden; }
 
 /* Chấm xong một câu thì giữ nguyên vị trí cuộn, không nhảy theo câu bên dưới */
 .questions-list { overflow-anchor: none; }
+
+/* ==========================================================================
+   THANH NÚT KHI LÀM BÀI: luôn nằm trên cùng màn hình khi cuộn
+   ========================================================================== */
+.quiz-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding: 10px 16px;
+  background: var(--panel-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.quiz-toolbar .brand-info { min-width: 0; }
+.quiz-toolbar .brand-info > div { min-width: 0; }
+.quiz-toolbar h1 { font-size: 1.1rem; }
+.quiz-toolbar h1, .quiz-toolbar .subtitle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quiz-toolbar .subtitle { font-size: 0.8rem; }
+.quiz-toolbar .btn { flex-shrink: 0; white-space: nowrap; padding: 8px 14px; }
+.quiz-toolbar .header-actions { display: flex; flex-shrink: 0; gap: 8px; }
+
+#quiz-screen .navigator-panel {
+  top: calc(var(--toolbar-h, 64px) + 12px);
+  max-height: calc(100vh - var(--toolbar-h, 64px) - 24px);
+}
+#quiz-screen .question-card { scroll-margin-top: calc(var(--toolbar-h, 64px) + 12px); }
+
+@media (min-width: 901px) {
+  .quiz-body.nav-collapsed { grid-template-columns: 1fr; }
+  .quiz-body.nav-collapsed .navigator-panel { display: none; }
+}
+
+@media (max-width: 900px) {
+  .header-settings { flex-wrap: wrap; }
+  .quiz-toolbar { flex-direction: column; align-items: stretch; padding: 8px 10px; }
+  .quiz-toolbar .subtitle { display: none; }
+  .quiz-toolbar .header-actions { flex-wrap: wrap; }
+  .quiz-toolbar .header-actions .btn { flex: 1 1 auto; justify-content: center; padding: 7px 8px; font-size: 0.82rem; }
+  .quiz-toolbar .header-actions svg { display: none; }
+  #quiz-screen .navigator-panel { max-height: 260px; }
+  #quiz-screen .navigator-panel.open {
+    position: fixed;
+    top: calc(var(--toolbar-h, 64px) + 6px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: 60vh;
+    z-index: 90;
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+/* Hàng cài đặt nay nằm đầu khung nên bỏ vạch ngăn phía trên */
+#quiz-screen .quiz-config-panel { margin-top: 0; padding-top: 0; border-top: 0; }

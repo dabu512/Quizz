@@ -1184,8 +1184,6 @@ D. Router`;
   const statAccuracyEl = document.getElementById('stat-accuracy');
 
   const navigatorDrawer = document.getElementById('navigator-drawer');
-  const navBackdrop = document.getElementById('nav-backdrop');
-  const closeDrawerBtn = document.getElementById('close-drawer-btn');
   const navGridEl = document.getElementById('navigator-grid');
   const navTotalCount = document.getElementById('nav-total-count');
   const questionsListContainer = document.getElementById('questions-list-container');
@@ -1197,21 +1195,30 @@ D. Router`;
     shuffleOptions: false
   };
 
-  function openDrawer() {
-    if (navigatorDrawer) navigatorDrawer.classList.remove('drawer-collapsed');
-    if (navigatorDrawer) navigatorDrawer.classList.add('open');
-    if (navBackdrop) navBackdrop.classList.remove('hidden');
-  }
+  // Wide screen: show/hide the left column. Narrow screen: drop the map down below the toolbar.
+  const narrowScreen = window.matchMedia('(max-width: 900px)');
 
-  function closeDrawer() {
+  function closeNavDropdown() {
     if (navigatorDrawer) navigatorDrawer.classList.remove('open');
-    if (navigatorDrawer) navigatorDrawer.classList.add('drawer-collapsed');
-    if (navBackdrop) navBackdrop.classList.add('hidden');
   }
 
-  if (toggleNavBtn) toggleNavBtn.addEventListener('click', openDrawer);
-  if (closeDrawerBtn) closeDrawerBtn.addEventListener('click', closeDrawer);
-  if (navBackdrop) navBackdrop.addEventListener('click', closeDrawer);
+  if (toggleNavBtn && navigatorDrawer) {
+    toggleNavBtn.addEventListener('click', () => {
+      if (narrowScreen.matches) navigatorDrawer.classList.toggle('open');
+      else navigatorDrawer.parentElement.classList.toggle('nav-collapsed');
+    });
+    document.addEventListener('click', (e) => {
+      if (!navigatorDrawer.contains(e.target) && !toggleNavBtn.contains(e.target)) closeNavDropdown();
+    });
+  }
+
+  // The toolbar may wrap onto two rows, so the layout below follows its real height
+  const quizToolbar = document.getElementById('quiz-toolbar');
+  if (quizToolbar && window.ResizeObserver) {
+    new ResizeObserver(() => {
+      if (quizToolbar.offsetHeight) quizScreen.style.setProperty('--toolbar-h', `${quizToolbar.offsetHeight}px`);
+    }).observe(quizToolbar);
+  }
 
   if (backFromQuizBtn) {
     backFromQuizBtn.addEventListener('click', () => {
@@ -1453,8 +1460,9 @@ D. Router`;
 
         const card = document.getElementById(`q-card-${idx}`);
         if (card) {
-          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
+        closeNavDropdown();
       });
 
       navGridEl.appendChild(btn);
