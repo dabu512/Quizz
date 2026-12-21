@@ -79,9 +79,10 @@ document.addEventListener('DOMContentLoaded', () => {
               dbStatusBadge.className = 'status-badge online';
             } else {
               // If subjects table is not yet created in Supabase
-              isDbOnline = true;
-              dbStatusBadge.textContent = '🔌 Supabase Đã Kết Nối';
-              dbStatusBadge.className = 'status-badge online';
+              // (a failed fetch means the server is unreachable: work offline instead of retrying every query)
+              isDbOnline = !/fetch|network/i.test(error.message || '');
+              dbStatusBadge.textContent = isDbOnline ? '🔌 Supabase Đã Kết Nối' : 'Chế độ Offline';
+              dbStatusBadge.className = `status-badge ${isDbOnline ? 'online' : 'offline'}`;
             }
           } catch (e) {
             isDbOnline = true;
@@ -193,6 +194,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Built-in subjects shipped with the app (src/data/*.js). They use negative ids
+  // so they never clash with Supabase / LocalStorage rows.
+  const STATIC_SUBJECTS = window.STATIC_SUBJECTS || [];
+
+  function getStaticSubject(subjectId) {
+    return STATIC_SUBJECTS.find(s => s.id === Number(subjectId)) || null;
+  }
+
+  function getStaticQuiz(quizId) {
+    for (const s of STATIC_SUBJECTS) {
+      const quiz = s.quizzes.find(q => q.id === Number(quizId));
+      if (quiz) return quiz;
+    }
+    return null;
+  }
+
+  function getLocalQuizzesForSubject(subjectId) {
+    return getLocalData('study_quizzes', DEFAULT_QUIZZES).filter(q => Number(q.subject_id) === Number(subjectId));
+  }
+
+  function getBuiltInSubjects() {
+    return STATIC_SUBJECTS.map(s => ({
+      ...s,
+      quiz_count: s.quizzes.length + getLocalQuizzesForSubject(s.id).length
+    }));
+  }
+
   // Fetch all subjects with their quiz count
   async function loadSubjects() {
     let subjects = [];
@@ -216,7 +244,7 @@ document.addEventListener('DOMContentLoaded', () => {
       s.quiz_count = await getQuizCountForSubject(s.id);
     }
 
-    return subjects;
+    return [...getBuiltInSubjects(), ...subjects];
   }
 
   async function getQuizCountForSubject(subjectId) {
@@ -286,6 +314,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load quizzes for a specific subject
   async function loadQuizzesForSubject(subjectId) {
+    const staticSubject = getStaticSubject(subjectId);
+    if (staticSubject) {
+      const localCounts = {};
+      getLocalData('study_questions', DEFAULT_QUESTIONS).forEach(q => {
+        localCounts[q.quiz_id] = (localCounts[q.quiz_id] || 0) + 1;
+      });
+      return [
+        ...getLocalQuizzesForSubject(subjectId).map(q => ({ ...q, question_count: localCounts[q.id] || 0 })),
+        ...staticSubject.quizzes.map(q => ({ ...q, question_count: q.questions.length }))
+      ];
+    }
+
     let quizzes = [];
     if (isDbOnline && supabaseClient) {
       try {
@@ -342,6 +382,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load questions for taking quiz
   async function loadQuestionsForQuiz(quizId) {
+    const staticQuiz = getStaticQuiz(quizId);
+    if (staticQuiz) return staticQuiz.questions;
+
     let questions = [];
     if (isDbOnline && supabaseClient) {
       try {
@@ -537,10 +580,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const iconChoices = document.querySelectorAll('.icon-choice');
   const subjectModalError = document.getElementById('subject-modal-error');
 
+  // Built-in subjects are usable right away, while the others are still loading
+  function showSubjectsLoading() {
+    if (!subjectsGrid) return;
+    subjectsGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);">⏳ Đang tải danh sách môn học...</div>';
+    subjectsGrid.prepend(...getBuiltInSubjects().map(buildSubjectCard));
+  }
+
   // Render all subjects cards
   async function renderSubjectsScreen() {
     if (!subjectsGrid) return;
-    subjectsGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);">⏳ Đang tải danh sách môn học...</div>';
+    showSubjectsLoading();
 
     const subjects = await loadSubjects();
     if (subjectsCountBadge) subjectsCountBadge.textContent = `${subjects.length} Môn học`;
@@ -561,46 +611,48 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    subjects.forEach(subject => {
-      const card = document.createElement('div');
-      card.className = 'subject-card';
-      card.innerHTML = `
-        <div class="subject-card-top">
-          <div class="subject-icon">${subject.icon || '📚'}</div>
-          <div class="subject-info">
-            <h3 class="subject-title">${subject.name}</h3>
-            <p class="subject-desc">${subject.description || 'Chưa có mô tả'}</p>
-          </div>
+    subjectsGrid.append(...subjects.map(buildSubjectCard));
+  }
+
+  function buildSubjectCard(subject) {
+    const card = document.createElement('div');
+    card.className = 'subject-card';
+    card.innerHTML = `
+      <div class="subject-card-top">
+        <div class="subject-icon">${subject.icon || '📚'}</div>
+        <div class="subject-info">
+          <h3 class="subject-title">${subject.name}</h3>
+          <p class="subject-desc">${subject.description || 'Chưa có mô tả'}</p>
         </div>
-        <div class="subject-card-footer">
-          <span class="subject-quiz-count">📝 ${subject.quiz_count || 0} bài Quiz</span>
-          <div class="subject-card-actions">
-            <button class="btn btn-outline btn-sm delete-subject-btn" title="Xóa môn học" data-id="${subject.id}">🗑️</button>
-            <button class="btn btn-primary btn-sm enter-subject-btn" data-id="${subject.id}">Vào ôn tập ➔</button>
-          </div>
+      </div>
+      <div class="subject-card-footer">
+        <span class="subject-quiz-count">📝 ${subject.quiz_count || 0} bài Quiz</span>
+        <div class="subject-card-actions">
+          ${subject.builtin ? '' : `<button class="btn btn-outline btn-sm delete-subject-btn" title="Xóa môn học" data-id="${subject.id}">🗑️</button>`}
+          <button class="btn btn-primary btn-sm enter-subject-btn" data-id="${subject.id}">Vào ôn tập ➔</button>
         </div>
-      `;
+      </div>
+    `;
 
-      // Enter subject click
-      card.addEventListener('click', (e) => {
-        if (e.target.closest('.delete-subject-btn')) return;
-        enterSubject(subject);
-      });
-
-      // Delete subject button
-      const deleteBtn = card.querySelector('.delete-subject-btn');
-      if (deleteBtn) {
-        deleteBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          if (confirm(`Bạn có chắc chắn muốn xóa môn "${subject.name}" cùng tất cả các quiz bên trong không?`)) {
-            await deleteSubject(subject.id);
-            await renderSubjectsScreen();
-          }
-        });
-      }
-
-      subjectsGrid.appendChild(card);
+    // Enter subject click
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.delete-subject-btn')) return;
+      enterSubject(subject);
     });
+
+    // Delete subject button
+    const deleteBtn = card.querySelector('.delete-subject-btn');
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (confirm(`Bạn có chắc chắn muốn xóa môn "${subject.name}" cùng tất cả các quiz bên trong không?`)) {
+          await deleteSubject(subject.id);
+          await renderSubjectsScreen();
+        }
+      });
+    }
+
+    return card;
   }
 
   // Icon picker logic
@@ -672,6 +724,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const subjectQuizzesGrid = document.getElementById('subject-quizzes-grid');
   const openCreateQuizForSubjectBtn = document.getElementById('open-create-quiz-for-subject-btn');
   const openQuickUploadBtn = document.getElementById('open-quick-upload-btn');
+  const slideButtons = document.querySelectorAll('.open-slides-btn');
 
   async function enterSubject(subject) {
     currentSubject = subject;
@@ -679,9 +732,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (currentSubjectDesc) currentSubjectDesc.textContent = subject.description || 'Danh sách các bài quiz ôn tập';
     if (currentSubjectIcon) currentSubjectIcon.textContent = subject.icon || '📚';
 
+    slideButtons.forEach(btn => btn.classList.toggle('hidden', !subject.chapters));
+
     showScreen('subject-detail');
     await renderSubjectQuizzes();
   }
+
+  slideButtons.forEach(btn => btn.addEventListener('click', () => SlideViewer.open(currentSubject)));
 
   if (backToSubjectsBtn) {
     backToSubjectsBtn.addEventListener('click', () => {
@@ -728,7 +785,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="card-bottom-info">
           <span class="quiz-meta-stat">⚡ ${quiz.question_count || 0} câu hỏi</span>
           <div style="display: flex; gap: 8px;">
-            <button class="btn btn-outline btn-sm delete-quiz-btn" title="Xóa Quiz" data-id="${quiz.id}">🗑️</button>
+            ${quiz.builtin ? '' : `<button class="btn btn-outline btn-sm delete-quiz-btn" title="Xóa Quiz" data-id="${quiz.id}">🗑️</button>`}
             <button class="btn btn-primary btn-sm start-quiz-btn" data-id="${quiz.id}">Làm bài ⚡</button>
           </div>
         </div>
@@ -1187,6 +1244,10 @@ D. Router`;
     return array;
   }
 
+  function emptyAnswer() {
+    return { answered: false, selected: [], isCorrect: false };
+  }
+
   async function startQuizFromSubject(quiz) {
     const rawQuestions = await loadQuestionsForQuiz(quiz.id);
     if (!rawQuestions || rawQuestions.length === 0) {
@@ -1198,7 +1259,8 @@ D. Router`;
       ...q,
       originalIndex: idx,
       options: [...q.options],
-      correctIndex: (q.correct_option || 1) - 1
+      // Multi-answer questions carry correct_options; the others only correct_option (1-based)
+      correctIndexes: (q.multi ? q.correct_options : [q.correct_option || 1]).map(n => n - 1)
     }));
 
     if (quizSettings.shuffleQuestions) {
@@ -1210,11 +1272,7 @@ D. Router`;
       questions: questionsToUse
     };
 
-    userAnswers = Array.from({ length: questionsToUse.length }, () => ({
-      answered: false,
-      selectedIndex: null,
-      isCorrect: false
-    }));
+    userAnswers = questionsToUse.map(emptyAnswer);
 
     if (activeQuizTitle) activeQuizTitle.textContent = quiz.title;
     if (activeQuizDesc) activeQuizDesc.textContent = currentSubject ? currentSubject.name : 'Bài ôn tập';
@@ -1228,117 +1286,134 @@ D. Router`;
     updateStats();
   }
 
+  const optionLetter = (oIdx) => String.fromCharCode(65 + oIdx);
+
   function renderQuestionList() {
     if (!questionsListContainer || !currentQuizData) return;
-    questionsListContainer.innerHTML = '';
-
-    const letters = ['A', 'B', 'C', 'D'];
-
-    currentQuizData.questions.forEach((q, qIdx) => {
-      const card = document.createElement('div');
-      card.className = 'quiz-select-card question-card';
-      card.id = `q-card-${qIdx}`;
-
-      const ansState = userAnswers[qIdx];
-
-      const optionsHtml = q.options.map((optText, oIdx) => {
-        let optClass = 'option-item';
-        if (ansState.answered) {
-          optClass += ' disabled';
-          if (oIdx === q.correctIndex) {
-            optClass += ' correct-answer';
-          } else if (ansState.selectedIndex === oIdx) {
-            optClass += ' wrong-answer';
-          }
-        }
-
-        const isChecked = ansState.selectedIndex === oIdx;
-
-        return `
-          <div class="${optClass}" data-qidx="${qIdx}" data-oidx="${oIdx}">
-            <input type="radio" name="opt_q_${qIdx}" ${isChecked ? 'checked' : ''} ${ansState.answered ? 'disabled' : ''}>
-            <span class="option-text"><strong>${letters[oIdx] || (oIdx + 1)}.</strong> ${optText}</span>
-            <div class="option-status-icon">${ansState.answered ? (oIdx === q.correctIndex ? '✅' : (isChecked ? '❌' : '')) : ''}</div>
-          </div>
-        `;
-      }).join('');
-
-      card.innerHTML = `
-        <div class="card-top-info">
-          <div class="quiz-file-badge">Câu ${qIdx + 1} / ${currentQuizData.questions.length}</div>
-          <h3 class="quiz-card-title">${q.question_text}</h3>
-        </div>
-        <div class="options-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px;">
-          ${optionsHtml}
-        </div>
-        ${ansState.answered && q.explanation ? `
-          <div class="explanation-box" style="margin-top: 14px;">
-            <div class="explanation-header">💡 Giải thích đáp án:</div>
-            <div class="exp-content">${q.explanation}</div>
-          </div>
-        ` : ''}
-      `;
-
-      // Click option handler
-      const optionElements = card.querySelectorAll('.option-item');
-      optionElements.forEach(optEl => {
-        optEl.addEventListener('click', () => {
-          if (userAnswers[qIdx].answered) return;
-          const selectedOIdx = parseInt(optEl.dataset.oidx, 10);
-          handleAnswerSelect(qIdx, selectedOIdx);
-        });
-      });
-
-      questionsListContainer.appendChild(card);
-    });
+    questionsListContainer.replaceChildren(...currentQuizData.questions.map((_, qIdx) => buildQuestionCard(qIdx)));
   }
 
-  function handleAnswerSelect(qIdx, selectedOIdx) {
-    if (userAnswers[qIdx].answered) return;
+  function buildExplanationHtml(q, ans) {
+    const refsHtml = (q.refs || []).map(ref => {
+      const chapter = currentSubject && currentSubject.chapters && currentSubject.chapters.find(c => c.id === ref.ch);
+      const name = chapter ? chapter.title.split(' – ')[0] : `Lecture ${ref.ch}`;
+      return `<button type="button" class="ref-chip" data-ch="${ref.ch}" data-page="${ref.p}" title="Mở slide này">📖 ${name}: ${ref.sec} (slide ${ref.sl})</button>`;
+    }).join('');
 
-    const q = currentQuizData.questions[qIdx];
-    const isCorrect = (selectedOIdx === q.correctIndex);
-
-    userAnswers[qIdx] = {
-      answered: true,
-      selectedIndex: selectedOIdx,
-      isCorrect: isCorrect
-    };
-
-    // 1. UPDATE ONLY THIS QUESTION CARD IN-PLACE (SILKY SMOOTH, NO REFLOW)
-    const card = document.getElementById(`q-card-${qIdx}`);
-    if (card) {
-      const optElements = card.querySelectorAll('.option-item');
-      optElements.forEach((optEl, oIdx) => {
-        optEl.classList.add('disabled');
-        const radio = optEl.querySelector('input[type="radio"]');
-        if (radio) {
-          radio.disabled = true;
-          if (oIdx === selectedOIdx) radio.checked = true;
-        }
-
-        const iconEl = optEl.querySelector('.option-status-icon');
-        if (oIdx === q.correctIndex) {
-          optEl.classList.add('correct-answer');
-          if (iconEl) iconEl.textContent = '✅';
-        } else if (oIdx === selectedOIdx) {
-          optEl.classList.add('wrong-answer');
-          if (iconEl) iconEl.textContent = '❌';
-        }
-      });
-
-      // Show explanation if not already shown
-      if (q.explanation && !card.querySelector('.explanation-box')) {
-        const expBox = document.createElement('div');
-        expBox.className = 'explanation-box';
-        expBox.style.marginTop = '14px';
-        expBox.innerHTML = `
+    return `
+      <div class="explanation-box" style="margin-top: 0;">
+        <div class="answer-verdict ${ans.isCorrect ? 'ok' : 'bad'}">${ans.isCorrect ? '✅ Chính xác!' : '❌ Chưa đúng.'} Đáp án đúng: ${q.correctIndexes.map(optionLetter).join(', ')}</div>
+        ${q.explanation ? `
           <div class="explanation-header">💡 Giải thích đáp án:</div>
           <div class="exp-content">${q.explanation}</div>
-        `;
-        card.appendChild(expBox);
+        ` : ''}
+        ${q.note ? `<div class="exp-note">⚠️ Lưu ý: ${q.note}</div>` : ''}
+        ${refsHtml ? `<div class="ref-row">${refsHtml}</div>` : ''}
+      </div>
+    `;
+  }
+
+  // Single-answer: round radio, graded on click. Multi-answer: square checkboxes + confirm button.
+  function buildQuestionCard(qIdx) {
+    const q = currentQuizData.questions[qIdx];
+    const ans = userAnswers[qIdx];
+    const card = document.createElement('div');
+    card.className = 'quiz-select-card question-card';
+    card.id = `q-card-${qIdx}`;
+
+    const optionsHtml = q.options.map((optText, oIdx) => {
+      const isChecked = ans.selected.includes(oIdx);
+      const isRight = q.correctIndexes.includes(oIdx);
+      const isMissed = ans.answered && q.multi && isRight && !isChecked;
+      let optClass = 'option-item';
+      let icon = '';
+      if (ans.answered) {
+        optClass += ' disabled';
+        if (isRight) {
+          optClass += ' correct-answer';
+          icon = '✅';
+        } else if (isChecked) {
+          optClass += ' wrong-answer';
+          icon = '❌';
+        }
+        if (isMissed) optClass += ' missed-answer';
+      } else if (isChecked) {
+        optClass += ' selected';
       }
+
+      return `
+        <div class="${optClass}" data-oidx="${oIdx}">
+          <input type="${q.multi ? 'checkbox' : 'radio'}" name="opt_q_${qIdx}" ${isChecked ? 'checked' : ''} ${ans.answered ? 'disabled' : ''} aria-label="Phương án ${optionLetter(oIdx)}">
+          <span class="option-text"><strong>${optionLetter(oIdx)}.</strong> ${optText}${isMissed ? '<span class="option-missed-label">Đáp án đúng bạn chưa chọn</span>' : ''}</span>
+          <div class="option-status-icon">${icon}</div>
+        </div>
+      `;
+    }).join('');
+
+    const showOriginalNumber = currentQuizData.builtin && q.question_number !== qIdx + 1;
+
+    card.innerHTML = `
+      <div class="card-top-info">
+        <div class="question-meta">
+          <div class="quiz-file-badge">Câu ${qIdx + 1} / ${currentQuizData.questions.length}</div>
+          ${showOriginalNumber ? `<span class="original-number">Câu ${q.question_number} trong đề gốc</span>` : ''}
+          ${q.multi ? '<span class="multi-badge">Chọn nhiều đáp án</span>' : ''}
+        </div>
+        <h3 class="quiz-card-title">${q.question_text}</h3>
+      </div>
+      ${q.table ? `<div class="q-table-wrap">${q.table}</div>` : ''}
+      <div class="options-list" style="display: flex; flex-direction: column; gap: 8px;">
+        ${optionsHtml}
+      </div>
+      ${q.multi && !ans.answered ? `
+        <div class="check-answer-row">
+          <button type="button" class="btn btn-primary btn-sm check-answer-btn" ${ans.selected.length ? '' : 'disabled'}>Kiểm tra đáp án</button>
+        </div>
+      ` : ''}
+      ${ans.answered ? buildExplanationHtml(q, ans) : ''}
+    `;
+
+    const checkBtn = card.querySelector('.check-answer-btn');
+    if (checkBtn) checkBtn.addEventListener('click', () => gradeQuestion(qIdx));
+
+    card.querySelectorAll('.ref-chip').forEach(chip => {
+      chip.addEventListener('click', () => SlideViewer.open(currentSubject, chip.dataset.ch, Number(chip.dataset.page)));
+    });
+
+    if (!ans.answered) {
+      card.querySelectorAll('.option-item').forEach((optEl, oIdx) => {
+        optEl.addEventListener('click', () => {
+          if (!q.multi) {
+            ans.selected = [oIdx];
+            gradeQuestion(qIdx);
+            return;
+          }
+          const isOn = !ans.selected.includes(oIdx);
+          ans.selected = isOn ? [...ans.selected, oIdx] : ans.selected.filter(i => i !== oIdx);
+          optEl.classList.toggle('selected', isOn);
+          optEl.querySelector('input').checked = isOn;
+          checkBtn.disabled = ans.selected.length === 0;
+        });
+      });
     }
+
+    return card;
+  }
+
+  function gradeQuestion(qIdx) {
+    const q = currentQuizData.questions[qIdx];
+    const ans = userAnswers[qIdx];
+    if (ans.answered || ans.selected.length === 0) return;
+
+    // Multi-answer questions only count when the selection matches exactly
+    const isCorrect = ans.selected.length === q.correctIndexes.length &&
+      ans.selected.every(i => q.correctIndexes.includes(i));
+    ans.answered = true;
+    ans.isCorrect = isCorrect;
+
+    // 1. REPLACE ONLY THIS QUESTION CARD
+    const card = document.getElementById(`q-card-${qIdx}`);
+    if (card) card.replaceWith(buildQuestionCard(qIdx));
 
     // 2. UPDATE ONLY THIS NAV BUTTON (INSTANT FEEDBACK)
     const navBtn = document.getElementById(`nav-btn-${qIdx}`);
@@ -1403,11 +1478,7 @@ D. Router`;
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
       if (confirm("Làm lại từ đầu bài quiz này?")) {
-        userAnswers = Array.from({ length: currentQuizData.questions.length }, () => ({
-          answered: false,
-          selectedIndex: null,
-          isCorrect: false
-        }));
+        userAnswers = currentQuizData.questions.map(emptyAnswer);
         if (redoWrongBtn) redoWrongBtn.classList.add('hidden');
         renderQuestionList();
         renderNavigatorGrid();
@@ -1421,11 +1492,7 @@ D. Router`;
     redoWrongBtn.addEventListener('click', () => {
       userAnswers.forEach((ans, idx) => {
         if (ans.answered && !ans.isCorrect) {
-          userAnswers[idx] = {
-            answered: false,
-            selectedIndex: null,
-            isCorrect: false
-          };
+          userAnswers[idx] = emptyAnswer();
         }
       });
       redoWrongBtn.classList.add('hidden');
@@ -1541,8 +1608,9 @@ D. Router`;
   // 10. APP INITIALIZATION
   // =========================================================================
   async function startApp() {
-    await initSupabase();
     showScreen('subjects');
+    showSubjectsLoading();
+    await initSupabase();
     await renderSubjectsScreen();
   }
 
