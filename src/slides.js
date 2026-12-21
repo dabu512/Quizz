@@ -214,5 +214,7 @@
     if (lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true });
   }
 
-  window.SlideViewer = { open, close };
+  const isOpen = () => !!root && !root.classList.contains('hidden');
+
+  window.SlideViewer = { open, close, isOpen };
 })();

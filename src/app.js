@@ -378,6 +378,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let questions = getLocalData('study_questions', DEFAULT_QUESTIONS);
     questions = questions.filter(q => Number(q.quiz_id) !== Number(quizId));
     setLocalData('study_questions', questions);
+    clearProgress(quizId);
   }
 
   // Load questions for taking quiz
@@ -560,9 +561,89 @@ document.addEventListener('DOMContentLoaded', () => {
     if (subjectsScreen) subjectsScreen.classList.toggle('hidden', screenName !== 'subjects');
     if (subjectDetailScreen) subjectDetailScreen.classList.toggle('hidden', screenName !== 'subject-detail');
     if (quizScreen) quizScreen.classList.toggle('hidden', screenName !== 'quiz');
+    currentScreen = screenName;
 
+    if (isRestoringView) return;
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    saveView();
   }
+
+  // Current screen, open quiz and scroll position survive a page reload. Kept in
+  // sessionStorage so that each tab remembers its own place.
+  const VIEW_KEY = 'quizz_view';
+  let currentScreen = 'subjects';
+  let isRestoringView = false;
+  let saveViewTimer = null;
+
+  function readView() {
+    try {
+      return JSON.parse(sessionStorage.getItem(VIEW_KEY));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Measured from the quiz screen, so that its entrance animation does not skew the result
+  function topInQuizScreen(card) {
+    return card.getBoundingClientRect().top - quizScreen.getBoundingClientRect().top;
+  }
+
+  function saveView() {
+    if (isRestoringView) return;
+    const view = { screen: currentScreen, scrollY: window.scrollY };
+    if (currentScreen !== 'subjects' && currentSubject) {
+      view.subjectId = currentSubject.id;
+      view.slidesOpen = SlideViewer.isOpen();
+    }
+    if (currentScreen === 'quiz' && currentQuizData) {
+      view.quizId = currentQuizData.id;
+      view.navCollapsed = navigatorDrawer.parentElement.classList.contains('nav-collapsed');
+      // Remember the question on screen: more reliable than pixels when the layout changes
+      const cards = [...questionsListContainer.children];
+      const index = cards.findIndex(card => card.getBoundingClientRect().bottom > quizToolbar.offsetHeight + 20);
+      if (index >= 0) view.anchor = { index, offset: window.scrollY - topInQuizScreen(cards[index]) };
+    }
+    try {
+      sessionStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    } catch (e) {}
+  }
+
+  function restoreScroll(view) {
+    const card = view.anchor && document.getElementById(`q-card-${view.anchor.index}`);
+    const top = card ? topInQuizScreen(card) + view.anchor.offset : view.scrollY || 0;
+    window.scrollTo({ top, behavior: 'instant' });
+  }
+
+  async function restoreView(view, subject) {
+    isRestoringView = true;
+    try {
+      const quizzes = await enterSubject(subject);
+      const quiz = view.screen === 'quiz' && quizzes.find(q => q.id === view.quizId);
+      if (quiz) {
+        await startQuizFromSubject(quiz, true);
+        navigatorDrawer.parentElement.classList.toggle('nav-collapsed', !!view.navCollapsed);
+      }
+      if (quiz || view.screen === 'subject-detail') {
+        restoreScroll(view);
+        // The web font may arrive later and shift the page
+        const y = window.scrollY;
+        document.fonts.ready.then(() => {
+          if (Math.abs(window.scrollY - y) < 2) restoreScroll(view);
+        });
+      }
+      if (view.slidesOpen) SlideViewer.open(currentSubject);
+    } finally {
+      isRestoringView = false;
+      saveView();
+    }
+  }
+
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  window.addEventListener('pagehide', saveView);
+  window.addEventListener('scroll', () => {
+    clearTimeout(saveViewTimer);
+    saveViewTimer = setTimeout(saveView, 200);
+  }, { passive: true });
 
   // =========================================================================
   // 5. SCREEN 1: SUBJECTS LIST RENDERING & ACTIONS
@@ -589,7 +670,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Render all subjects cards
   async function renderSubjectsScreen() {
-    if (!subjectsGrid) return;
+    if (!subjectsGrid) return [];
     showSubjectsLoading();
 
     const subjects = await loadSubjects();
@@ -608,10 +689,11 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
       const emptyBtn = document.getElementById('empty-add-subject-btn');
       if (emptyBtn) emptyBtn.addEventListener('click', openSubjectModal);
-      return;
+      return [];
     }
 
     subjectsGrid.append(...subjects.map(buildSubjectCard));
+    return subjects;
   }
 
   function buildSubjectCard(subject) {
@@ -735,7 +817,7 @@ document.addEventListener('DOMContentLoaded', () => {
     slideButtons.forEach(btn => btn.classList.toggle('hidden', !subject.chapters));
 
     showScreen('subject-detail');
-    await renderSubjectQuizzes();
+    return renderSubjectQuizzes();
   }
 
   slideButtons.forEach(btn => btn.addEventListener('click', () => SlideViewer.open(currentSubject)));
@@ -749,7 +831,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function renderSubjectQuizzes() {
-    if (!currentSubject || !subjectQuizzesGrid) return;
+    if (!currentSubject || !subjectQuizzesGrid) return [];
     subjectQuizzesGrid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--text-secondary);">⏳ Đang tải danh sách bài quiz...</div>';
 
     const quizzes = await loadQuizzesForSubject(currentSubject.id);
@@ -770,7 +852,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (emptyAddQuizBtn) {
         emptyAddQuizBtn.addEventListener('click', () => openCreateQuizModal(currentSubject.id));
       }
-      return;
+      return [];
     }
 
     // Môn có bộ câu hỏi theo chương thì chia danh sách thành từng nhóm có tiêu đề
@@ -794,6 +876,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="quiz-file-badge">📖 ${currentSubject.name}</div>
           <h3 class="quiz-card-title">${quiz.title}</h3>
           <p class="quiz-card-desc">${quiz.description || 'Đề trắc nghiệm ôn tập kiến thức môn học'}</p>
+          <p class="quiz-progress hidden" data-id="${quiz.id}"></p>
         </div>
         <div class="card-bottom-info">
           <span class="quiz-meta-stat">⚡ ${quiz.question_count || 0} câu hỏi</span>
@@ -823,6 +906,18 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       subjectQuizzesGrid.appendChild(card);
+    });
+    updateProgressLabels();
+    return quizzes;
+  }
+
+  // "Đang làm" line on the quiz cards
+  function updateProgressLabels() {
+    subjectQuizzesGrid.querySelectorAll('.quiz-progress').forEach(el => {
+      const answers = Object.values(readProgress(el.dataset.id).answers);
+      const graded = answers.filter(a => a.graded).length;
+      el.classList.toggle('hidden', answers.length === 0);
+      el.textContent = `Đang làm dở: đã trả lời ${graded} câu`;
     });
   }
 
@@ -1236,6 +1331,7 @@ D. Router`;
   if (backFromQuizBtn) {
     backFromQuizBtn.addEventListener('click', () => {
       if (currentSubject) {
+        updateProgressLabels();
         showScreen('subject-detail');
       } else {
         showScreen('subjects');
@@ -1268,7 +1364,51 @@ D. Router`;
     return { answered: false, selected: [], isCorrect: false };
   }
 
-  async function startQuizFromSubject(quiz) {
+  // Answers are saved in LocalStorage per quiz. They are keyed by the question's content, so they
+  // still match when the question order changes, and are dropped when the question itself changes.
+  const progressKey = (quizId) => `quizz_progress_${quizId}`;
+
+  function readProgress(quizId) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(progressKey(quizId)));
+      if (saved && saved.answers && Array.isArray(saved.order)) return saved;
+    } catch (e) {}
+    return { order: [], answers: {} };
+  }
+
+  function clearProgress(quizId) {
+    try {
+      localStorage.removeItem(progressKey(quizId));
+    } catch (e) {}
+  }
+
+  function saveProgress() {
+    const answers = {};
+    currentQuizData.questions.forEach((q, idx) => {
+      const { selected, answered } = userAnswers[idx];
+      if (selected.length) answers[q.contentKey] = { selected, graded: answered };
+    });
+    setLocalData(progressKey(currentQuizData.id), { order: currentQuizData.questions.map(q => q.contentKey), answers });
+  }
+
+  function getContentKey(q) {
+    let hash = 5381;
+    for (const ch of JSON.stringify([q.question_text, q.options])) hash = (hash * 33 + ch.codePointAt(0)) >>> 0;
+    return hash.toString(36);
+  }
+
+  function restoreAnswer(q, saved) {
+    const selected = saved && Array.isArray(saved.selected) ? saved.selected.filter(i => i in q.options) : [];
+    if (!selected.length) return emptyAnswer();
+    return { answered: !!saved.graded, selected, isCorrect: !!saved.graded && isSelectionCorrect(q, selected) };
+  }
+
+  // Multi-answer questions only count when the selection matches exactly
+  function isSelectionCorrect(q, selected) {
+    return selected.length === q.correctIndexes.length && selected.every(i => q.correctIndexes.includes(i));
+  }
+
+  async function startQuizFromSubject(quiz, isReload = false) {
     const rawQuestions = await loadQuestionsForQuiz(quiz.id);
     if (!rawQuestions || rawQuestions.length === 0) {
       alert("Bài quiz này chưa có câu hỏi nào!");
@@ -1277,13 +1417,19 @@ D. Router`;
 
     let questionsToUse = rawQuestions.map((q, idx) => ({
       ...q,
+      contentKey: getContentKey(q),
       originalIndex: idx,
       options: [...q.options],
       // Multi-answer questions carry correct_options; the others only correct_option (1-based)
       correctIndexes: (q.multi ? q.correct_options : [q.correct_option || 1]).map(n => n - 1)
     }));
 
-    if (quizSettings.shuffleQuestions) {
+    // Continue unfinished work in the same question order, otherwise start afresh
+    const progress = readProgress(quiz.id);
+    if (isReload || Object.keys(progress.answers).length) {
+      const position = q => progress.order.includes(q.contentKey) ? progress.order.indexOf(q.contentKey) : Infinity;
+      questionsToUse.sort((a, b) => (position(a) === position(b) ? 0 : position(a) - position(b)));
+    } else if (quizSettings.shuffleQuestions) {
       questionsToUse = shuffleArray(questionsToUse);
     }
 
@@ -1292,13 +1438,12 @@ D. Router`;
       questions: questionsToUse
     };
 
-    userAnswers = questionsToUse.map(emptyAnswer);
+    userAnswers = questionsToUse.map(q => restoreAnswer(q, progress.answers[q.contentKey]));
+    saveProgress();
 
     if (activeQuizTitle) activeQuizTitle.textContent = quiz.title;
     if (activeQuizDesc) activeQuizDesc.textContent = currentSubject ? currentSubject.name : 'Bài ôn tập';
     if (navTotalCount) navTotalCount.textContent = `${questionsToUse.length} câu`;
-
-    if (redoWrongBtn) redoWrongBtn.classList.add('hidden');
 
     showScreen('quiz');
     renderQuestionList();
@@ -1414,6 +1559,7 @@ D. Router`;
           optEl.classList.toggle('selected', isOn);
           optEl.querySelector('input').checked = isOn;
           checkBtn.disabled = ans.selected.length === 0;
+          saveProgress();
         });
       });
     }
@@ -1426,9 +1572,7 @@ D. Router`;
     const ans = userAnswers[qIdx];
     if (ans.answered || ans.selected.length === 0) return;
 
-    // Multi-answer questions only count when the selection matches exactly
-    const isCorrect = ans.selected.length === q.correctIndexes.length &&
-      ans.selected.every(i => q.correctIndexes.includes(i));
+    const isCorrect = isSelectionCorrect(q, ans.selected);
     ans.answered = true;
     ans.isCorrect = isCorrect;
 
@@ -1444,12 +1588,7 @@ D. Router`;
     }
 
     updateStats();
-
-    // Show redo button if there are wrong answers
-    const hasWrong = userAnswers.some(a => a.answered && !a.isCorrect);
-    if (redoWrongBtn) {
-      redoWrongBtn.classList.toggle('hidden', !hasWrong);
-    }
+    saveProgress();
   }
 
   function renderNavigatorGrid() {
@@ -1494,17 +1633,19 @@ D. Router`;
     if (statCorrectEl) statCorrectEl.textContent = correct;
     if (statWrongEl) statWrongEl.textContent = wrong;
     if (statAccuracyEl) statAccuracyEl.textContent = `${accuracy}%`;
+    if (redoWrongBtn) redoWrongBtn.classList.toggle('hidden', wrong === 0);
   }
 
   // Reset quiz
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
       if (confirm("Làm lại từ đầu bài quiz này?")) {
+        if (quizSettings.shuffleQuestions) currentQuizData.questions = shuffleArray(currentQuizData.questions);
         userAnswers = currentQuizData.questions.map(emptyAnswer);
-        if (redoWrongBtn) redoWrongBtn.classList.add('hidden');
         renderQuestionList();
         renderNavigatorGrid();
         updateStats();
+        saveProgress();
       }
     });
   }
@@ -1517,10 +1658,10 @@ D. Router`;
           userAnswers[idx] = emptyAnswer();
         }
       });
-      redoWrongBtn.classList.add('hidden');
       renderQuestionList();
       renderNavigatorGrid();
       updateStats();
+      saveProgress();
     });
   }
 
@@ -1630,10 +1771,27 @@ D. Router`;
   // 10. APP INITIALIZATION
   // =========================================================================
   async function startApp() {
-    showScreen('subjects');
+    const view = readView();
+    const hasView = !!view && view.subjectId !== undefined;
+    const findSubject = subjects => subjects.find(s => s.id === view.subjectId);
+
+    // Built-in subjects can be reopened at once, the others only after loading
+    const builtInSubject = hasView && findSubject(getBuiltInSubjects());
+    if (builtInSubject) {
+      await restoreView(view, builtInSubject);
+    } else {
+      isRestoringView = hasView;
+      showScreen('subjects');
+    }
     showSubjectsLoading();
     await initSupabase();
-    await renderSubjectsScreen();
+    const subjects = await renderSubjectsScreen();
+
+    if (hasView && !builtInSubject) {
+      isRestoringView = false;
+      const subject = findSubject(subjects);
+      if (subject && currentScreen === 'subjects') await restoreView(view, subject);
+    }
   }
 
   startApp();

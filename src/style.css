@@ -1881,6 +1881,12 @@ body::before {
   padding: 4px 12px;
 }
 
+.quiz-progress {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--warning);
+}
+
 .quiz-group-title {
   grid-column: 1 / -1;
   font-size: 1.15rem;
